@@ -1,0 +1,36 @@
+{
+  "seed": 20460,
+  "preempt_per_mille": 0,
+  "latency": [
+    50,
+    300
+  ],
+  "controllers": false,
+  "snapshot_bytes": 1073741824,
+  "keep_entries": 2000,
+  "drift_ppm": [
+    0,
+    0,
+    0
+  ],
+  "clients": [
+    [
+      {
+        "wait": 4055,
+        "replica": 2,
+        "kind": 7,
+        "name": 1,
+        "verb": "Create"
+      }
+    ]
+  ],
+  "faults": [
+    {
+      "at": 1767,
+      "lasts": 2276,
+      "what": {
+        "Pause": 2
+      }
+    }
+  ]
+}

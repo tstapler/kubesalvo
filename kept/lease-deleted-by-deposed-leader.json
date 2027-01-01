@@ -1,0 +1,45 @@
+{
+  "seed": 21062,
+  "preempt_per_mille": 0,
+  "latency": [
+    50,
+    300
+  ],
+  "controllers": false,
+  "snapshot_bytes": 1073741824,
+  "keep_entries": 2000,
+  "drift_ppm": [
+    0,
+    0,
+    0
+  ],
+  "clients": [
+    [
+      {
+        "wait": 20879,
+        "replica": 0,
+        "kind": 7,
+        "name": 2,
+        "verb": "Delete"
+      }
+    ],
+    [
+      {
+        "wait": 19489,
+        "replica": 1,
+        "kind": 7,
+        "name": 2,
+        "verb": "Create"
+      }
+    ]
+  ],
+  "faults": [
+    {
+      "at": 20185,
+      "lasts": 2725,
+      "what": {
+        "Pause": 2
+      }
+    }
+  ]
+}

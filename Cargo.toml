@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["detsim", "simrocks", "kubesim"]
+exclude = ["karavel"]
+
+[profile.release]
+debug = 1
+codegen-units = 16
+
+# The two patches below are the whole of what stands between the simulator and
+# an unmodified Karavel checkout: `rocksdb` is replaced by a model of a disk
+# that can lose its unsynced tail, and `prost-reflect` is the copy Karavel
+# itself vendors (a [patch] only applies from the workspace root, so it has to
+# be repeated here).
+[patch.crates-io]
+rocksdb = { path = "simrocks" }
+prost-reflect = { path = "karavel/vendor/prost-reflect" }

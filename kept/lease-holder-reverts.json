@@ -1,0 +1,56 @@
+{
+  "seed": 25,
+  "preempt_per_mille": 0,
+  "latency": [
+    50,
+    300
+  ],
+  "controllers": false,
+  "snapshot_bytes": 1073741824,
+  "keep_entries": 2000,
+  "drift_ppm": [
+    0,
+    0,
+    0
+  ],
+  "clients": [
+    [
+      {
+        "wait": 4594,
+        "replica": 1,
+        "kind": 7,
+        "name": 2,
+        "verb": "Create"
+      },
+      {
+        "wait": 11673,
+        "replica": 2,
+        "kind": 7,
+        "name": 2,
+        "verb": "Put"
+      }
+    ]
+  ],
+  "faults": [
+    {
+      "at": 27055,
+      "lasts": 5021,
+      "what": {
+        "Link": [
+          2,
+          0
+        ]
+      }
+    },
+    {
+      "at": 28986,
+      "lasts": 2658,
+      "what": {
+        "Link": [
+          1,
+          2
+        ]
+      }
+    }
+  ]
+}
