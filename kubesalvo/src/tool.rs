@@ -12,7 +12,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-kubesalvo run --seed N | --plan FILE one run: what happened and what was wrong
+Three replicas of Karavel, a Kubernetes-compatible control plane, in one process,
+under faults, replayable from a seed.
+
+kubesalvo run --seed N | --plan FILE one run: what happened and what was wrong (exit 1 if a rule broke)
         --save FILE                  write the plan down
         --story                      every call on the objects concerned, faults, and what replicas said
         --trace FILE                 every scheduling decision
@@ -20,18 +23,19 @@ kubesalvo sweep --from N --count N   many seeds, one process each
         --jobs N  --seconds N        at a time (default: cores); stop after
         --repeat                     run each seed twice and compare the two
         --out FILE                   one line of JSON for each seed
+                                     (exits 0 whether or not a rule broke)
 kubesalvo shrink --seed N | --plan FILE --out FILE [--rule RULE]
                                      the smallest plan found that still breaks the same rule
 kubesalvo kept DIR [--tries N]       every plan kept in DIR, each under N simulator seeds:
                                      which still break a rule (exit 1 if any does)
-kubesalvo pair --mode async|strict --fault cut|pause --count N [--story]
+kubesalvo pair --mode async|strict --fault cut|pause --count N | --story --seed N
                                      a Postgres pair on two sites, modelled
-kubesalvo stack --api karavel|fake [--switch no] --count N [--story]
+kubesalvo stack --api karavel|fake [--switch no] --count N | --story --seed N
                                      that pair as pods on two nodes, its lease in the real
                                      Karavel or in an API with nothing wrong, and faults on the
                                      control plane only, after a planned switch of primary
                                      (or none)
-Both run and sweep:
+Any of run, sweep and shrink:
         --without lease,pod          kinds left out of drawn plans
         --no-faults
         --planted local-reads|no-fsync|lying-disk

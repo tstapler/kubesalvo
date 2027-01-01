@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 license = "Apache-2.0"
-description = "A replayable simulation of a small Kubernetes control plane"
+description = "Three replicas of a Kubernetes-compatible control plane in one process, under faults, replayable from a seed"
 
 [dependencies]
 detsim = { path = "../detsim" }
