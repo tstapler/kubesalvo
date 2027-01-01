@@ -18,8 +18,8 @@ On four cores this gets through about 1,500 runs a minute, each about 40
 seconds of cluster time, in about 50 MB a cluster.
 
 The name comes from Salvo, a
-[1931 board game](https://en.wikipedia.org/wiki/Battleship_%28game%29) of ships
-under fire.
+[1931 game](https://en.wikipedia.org/wiki/Battleship_%28game%29) of ships under
+fire.
 
 This is an experiment. It was written with an AI assistant, and it is not part
 of Karavel or of Kubernetes.
