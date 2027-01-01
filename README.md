@@ -1,9 +1,12 @@
-# kubesim
+# kubesalvo
 
-Three replicas of a Kubernetes control plane in one Linux process, replayable
-from one number.
+Three replicas of a Kubernetes-compatible control plane in one Linux process,
+bombarded with faults and replayable from one number.
 
-The control plane is [Karavel](https://github.com/solarkennedy/karavel), a
+It does not run stock Kubernetes. That is written in Go, and this can only run
+Rust.
+
+What it runs is [Karavel](https://github.com/solarkennedy/karavel), a
 research prototype written in Rust. Its code runs as it is: its threads, its
 tokio runtimes, its HTTP and its Raft. What is simulated sits under it, at the
 C library: the clock, the order threads run in, the network, the disk and the
@@ -25,7 +28,7 @@ this folder:
 
     git clone https://github.com/solarkennedy/karavel karavel
     git -C karavel checkout 265c1f352219b278e0de0a4c6270df0fb2a6c71e
-    cargo build --release -p kubesim      # a few minutes the first time
+    cargo build --release -p kubesalvo    # a few minutes the first time
 
 Karavel needs no change. `Cargo.toml` replaces two of its dependencies:
 `rocksdb` with the disk model in `simrocks/`, and `prost-reflect` with the copy
@@ -33,7 +36,7 @@ Karavel itself vendors.
 
 ## Run one seed
 
-    target/release/kubesim run --seed 25 --story
+    target/release/kubesalvo run --seed 25 --story
 
 A run draws a plan from the seed (some clients, some calls, some faults), plays
 it, heals everything, reads every object from every replica, and checks what
@@ -43,24 +46,24 @@ the summary line is the same. The exit status is 1 when a rule was broken.
 
 ## The rest
 
-    kubesim sweep --from 1 --count 1000             many seeds, a process each
-    kubesim sweep --from 1 --count 200 --repeat     each twice, compared
-    kubesim sweep --from 1 --count 1000 --without lease
-    kubesim sweep --from 1 --count 300 --without lease --planted local-reads
-    kubesim shrink --seed 25 --out small.json       smallest plan, same rule broken
-    kubesim run --plan small.json --story
-    kubesim kept kept                               replay every kept plan
-    kubesim pair --mode async --fault pause --count 200
-    kubesim stack --api karavel --count 200
+    kubesalvo sweep --from 1 --count 1000           many seeds, a process each
+    kubesalvo sweep --from 1 --count 200 --repeat   each twice, compared
+    kubesalvo sweep --from 1 --count 1000 --without lease
+    kubesalvo sweep --from 1 --count 300 --without lease --planted local-reads
+    kubesalvo shrink --seed 25 --out small.json     smallest plan, same rule broken
+    kubesalvo run --plan small.json --story
+    kubesalvo kept kept                             replay every kept plan
+    kubesalvo pair --mode async --fault pause --count 200
+    kubesalvo stack --api karavel --count 200
 
-`kubesim` with no arguments lists the options. `--planted` puts a bug in on
+`kubesalvo` with no arguments lists the options. `--planted` puts a bug in on
 purpose, to see that the checker notices.
 
 ## Keeping a failure as a regression test
 
 A seed is good only for as long as the code makes the same system calls in the
 same order, so a seed is the wrong thing to keep. Shrink it and keep the plan:
-a small file with the calls and the faults in it. `kubesim kept DIR` plays each
+a small file with the calls and the faults in it. `kubesalvo kept DIR` plays each
 plan under a dozen different schedules and says how often it breaks a rule.
 
 ## What it has found
@@ -86,10 +89,10 @@ reports that as "version went backwards" or "confirmed write undone".
 |---|---|
 | `detsim/` | The simulator. Takes the place of 38 C library calls. Knows nothing of Kubernetes. |
 | `simrocks/` | A stand-in for the `rocksdb` crate: one log, and a power cut loses what was not synced. |
-| `kubesim/src/plan.rs`, `kinds.rs` | What a run does. Lease is one of eleven kinds, drawn like the others. |
-| `kubesim/src/exec.rs`, `cluster.rs` | Playing it against three real replicas over real HTTP. |
-| `kubesim/src/check.rs` | The rules, with their own tests. |
-| `kubesim/src/node.rs`, `pg.rs`, `fakeapi.rs`, `lab.rs` | Models: a node that runs pods, a Postgres pair with a write lease, an API with nothing wrong. |
+| `kubesalvo/src/plan.rs`, `kinds.rs` | What a run does. Lease is one of eleven kinds, drawn like the others. |
+| `kubesalvo/src/exec.rs`, `cluster.rs` | Playing it against three real replicas over real HTTP. |
+| `kubesalvo/src/check.rs` | The rules, with their own tests. |
+| `kubesalvo/src/node.rs`, `pg.rs`, `fakeapi.rs`, `lab.rs` | Models: a node that runs pods, a Postgres pair with a write lease, an API with nothing wrong. |
 | `kept/` | Shrunk failures. |
 
 ## The rules

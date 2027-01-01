@@ -12,21 +12,21 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
-kubesim run --seed N | --plan FILE   one run: what happened and what was wrong
+kubesalvo run --seed N | --plan FILE one run: what happened and what was wrong
         --save FILE                  write the plan down
         --story                      every call on the objects concerned, faults, and what replicas said
         --trace FILE                 every scheduling decision
-kubesim sweep --from N --count N     many seeds, one process each
+kubesalvo sweep --from N --count N   many seeds, one process each
         --jobs N  --seconds N        at a time (default: cores); stop after
         --repeat                     run each seed twice and compare the two
         --out FILE                   one line of JSON for each seed
-kubesim shrink --seed N | --plan FILE --out FILE [--rule RULE]
+kubesalvo shrink --seed N | --plan FILE --out FILE [--rule RULE]
                                      the smallest plan found that still breaks the same rule
-kubesim kept DIR [--tries N]         every plan kept in DIR, each under N simulator seeds:
+kubesalvo kept DIR [--tries N]       every plan kept in DIR, each under N simulator seeds:
                                      which still break a rule (exit 1 if any does)
-kubesim pair --mode async|strict --fault cut|pause --count N [--story]
+kubesalvo pair --mode async|strict --fault cut|pause --count N [--story]
                                      a Postgres pair on two sites, modelled
-kubesim stack --api karavel|fake [--switch no] --count N [--story]
+kubesalvo stack --api karavel|fake [--switch no] --count N [--story]
                                      that pair as pods on two nodes, its lease in the real
                                      Karavel or in an API with nothing wrong, and faults on the
                                      control plane only, after a planned switch of primary
@@ -107,7 +107,7 @@ fn cores() -> usize {
 /// A directory of its own for what a run's replicas write with plain file
 /// calls, entered, so that the paths they use are the same in every run.
 fn in_own_dir<R>(f: impl FnOnce() -> R) -> R {
-    let d = format!("/dev/shm/kubesim-{:010}", std::process::id());
+    let d = format!("/dev/shm/kubesalvo-{:010}", std::process::id());
     let back = std::env::current_dir().unwrap();
     std::fs::create_dir_all(&d).expect("run directory");
     std::env::set_current_dir(&d).unwrap();
@@ -412,7 +412,7 @@ fn kept(a: &Args) {
     let mut bad = 0;
     for f in files {
         let plan: Plan = serde_json::from_slice(&std::fs::read(&f).unwrap()).expect("plan");
-        let tmp = format!("/dev/shm/kubesim-kept-{}", std::process::id());
+        let tmp = format!("/dev/shm/kubesalvo-kept-{}", std::process::id());
         let mut broke: BTreeMap<String, u64> = BTreeMap::new();
         for i in 0..tries {
             let p = Plan { seed: plan.seed.wrapping_add(i), ..plan.clone() };
@@ -439,7 +439,7 @@ fn shrink(a: &Args) {
     const TRIES: u64 = 12;
     let mut plan = a.plan();
     let pass = a.passed_on();
-    let file = format!("/dev/shm/kubesim-shrink-{}", std::process::id());
+    let file = format!("/dev/shm/kubesalvo-shrink-{}", std::process::id());
     let t = Instant::now();
     let runs = AtomicU64::new(0);
     // The rules a plan breaks, and the seed it broke them under.
