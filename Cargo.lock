@@ -931,6 +931,7 @@ dependencies = [
  "karavel-core",
  "karavel-gateway",
  "libc",
+ "prost 0.13.5",
  "rocksdb",
  "serde",
  "serde_json",

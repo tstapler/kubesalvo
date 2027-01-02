@@ -30,6 +30,16 @@ impl Client {
         Client { addr: addr.parse().expect("address"), timeout, conn: None }
     }
 
+    /// Wait this long for answers from now on.
+    pub fn patience(&mut self, timeout: Duration) {
+        if self.timeout != timeout {
+            self.timeout = timeout;
+            if let Some(c) = &self.conn {
+                let _ = c.get_ref().set_read_timeout(Some(timeout));
+            }
+        }
+    }
+
     pub fn call(&mut self, method: &str, path: &str, ctype: &str, body: Option<&Value>) -> Result<Answer, Failed> {
         if self.conn.is_none() {
             let s = TcpStream::connect_timeout(&self.addr, self.timeout).map_err(|_| Failed::NotSent)?;

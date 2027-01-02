@@ -25,6 +25,7 @@ mod raw;
 mod rng;
 mod sched;
 
+pub use net::unix_port;
 pub use rng::Rng;
 pub use sched::{Config, HostId, LogLine, Ns, MS, SEC, US};
 

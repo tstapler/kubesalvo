@@ -3,14 +3,17 @@
 
 mod check;
 mod cluster;
+mod etcd;
 mod exec;
 mod fakeapi;
 mod http;
 mod kinds;
 mod lab;
 mod node;
+mod order;
 mod pg;
 mod plan;
+mod recordings;
 mod tool;
 
 fn main() {

@@ -3,9 +3,10 @@
 use crate::exec::{execute, Outcome_, Planted};
 use crate::kinds;
 use crate::pg::Mode;
-use crate::plan::{Limits, Plan};
+use crate::plan::{Crowd, Limits, Plan, Step};
+use crate::recordings;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -37,9 +38,13 @@ kubesalvo stack --api karavel|fake [--switch no] --count N | --story --seed N
                                      (or none)
 Any of run, sweep and shrink:
         --without lease,pod          kinds left out of drawn plans
+        --crowd scattered|contending a few clients with calls of every sort, or many after the
+                                     same few objects (default: every fourth seed contends)
         --no-faults
         --planted local-reads|no-fsync|lying-disk
                                      a bug put in on purpose
+        --recordings                 look too at what the replicas record of their Leases,
+                                     if this Karavel has the recorder
 ";
 
 struct Args(Vec<String>);
@@ -56,7 +61,12 @@ impl Args {
     }
     fn limits(&self) -> Limits {
         let without_kinds = self.get("--without").map_or(vec![], |w| w.split(',').map(kinds::index).collect());
-        Limits { without_kinds, no_faults: self.has("--no-faults") }
+        let crowd = self.get("--crowd").map(|c| match c {
+            "scattered" => Crowd::Scattered,
+            "contending" => Crowd::Contending,
+            _ => panic!("--crowd scattered or contending"),
+        });
+        Limits { without_kinds, no_faults: self.has("--no-faults"), crowd }
     }
     fn planted(&self) -> Planted {
         let w = self.get("--planted").unwrap_or("");
@@ -71,13 +81,15 @@ impl Args {
     /// What a child needs to do the same thing.
     fn passed_on(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for k in ["--without", "--planted"] {
+        for k in ["--without", "--planted", "--crowd"] {
             if let Some(v) = self.get(k) {
                 out.extend([k.to_string(), v.to_string()]);
             }
         }
-        if self.has("--no-faults") {
-            out.push("--no-faults".into());
+        for k in ["--no-faults", "--recordings"] {
+            if self.has(k) {
+                out.push(k.into());
+            }
         }
         out
     }
@@ -121,6 +133,19 @@ fn in_own_dir<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+fn play(a: &Args, plan: &Plan, trace: bool) -> Outcome_ {
+    in_own_dir(|| {
+        if a.has("--recordings") {
+            std::env::set_var("KARAVEL_LEASE_TRACE", recordings::DIR);
+        }
+        let mut o = execute(plan, &a.planted(), trace);
+        if a.has("--recordings") {
+            o.violations.extend(recordings::check().expect("this Karavel has no Lease recorder"));
+        }
+        o
+    })
+}
+
 fn peak_kib() -> u64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     s.lines().find_map(|l| l.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")?.parse().ok()).unwrap_or(0)
@@ -133,7 +158,7 @@ fn summary(seed: u64, o: &Outcome_, took: Duration) -> Value {
         "sim_s": o.now as f64 / 1e9,
         "real_ms": took.as_secs_f64() * 1e3,
         "switches": o.switches, "threads": o.threads, "messages": o.segments,
-        "calls": o.history.len(), "records_lost": o.records_lost, "peak_kib": peak_kib(),
+        "calls": o.history.len(), "undecided": o.undecided, "records_lost": o.records_lost, "peak_kib": peak_kib(),
         "violations": o.violations.iter().map(|v| json!({"rule": v.rule, "object": v.object, "text": v.text})).collect::<Vec<_>>(),
     })
 }
@@ -143,7 +168,7 @@ fn one(a: &Args) {
     detsim::prepare(a.num("--cpu", 0) as usize);
     let plan = a.plan();
     let t = Instant::now();
-    let o = in_own_dir(|| execute(&plan, &a.planted(), false));
+    let o = play(a, &plan, false);
     println!("{}", summary(plan.seed, &o, t.elapsed()));
     detsim::leave(0);
 }
@@ -155,7 +180,7 @@ fn run(a: &Args) {
         std::fs::write(f, serde_json::to_string_pretty(&plan).unwrap()).unwrap();
     }
     let t = Instant::now();
-    let o = in_own_dir(|| execute(&plan, &a.planted(), a.has("--trace")));
+    let o = play(a, &plan, a.has("--trace"));
     let took = t.elapsed();
     if let Some(f) = a.get("--trace") {
         std::fs::write(f, o.trace.join("\n")).unwrap();
@@ -170,6 +195,9 @@ fn run(a: &Args) {
     );
     for v in &o.violations {
         println!("VIOLATION {}: {}: {}", v.rule, v.object, v.text);
+    }
+    if o.undecided > 0 {
+        println!("{} questions about the history were too much to answer", o.undecided);
     }
     if o.violations.is_empty() {
         println!("nothing wrong");
@@ -189,6 +217,7 @@ fn story(o: &Outcome_) {
         let v = match (&p.value, p.did) {
             (Some(v), _) => v.as_str(),
             (None, Did::Read) => "(none)",
+            (None, Did::Renew) => p.from.as_ref().map_or("", |f| f.value.as_str()),
             _ => "",
         };
         let how = match p.outcome {
@@ -200,7 +229,7 @@ fn story(o: &Outcome_) {
         l.push((
             p.end,
             format!(
-                "{:>6} {:<6} {} {} via replica {} -> {} {} {}{}{slow}",
+                "{:>6} {:<7} {} {} via replica {} -> {} {} {}{}{slow}",
                 p.client,
                 p.verb,
                 kinds::KINDS[p.kind].kind,
@@ -369,6 +398,9 @@ fn sweep(a: &Args) {
             }
         }
     }
+    if sum("undecided") > 0.0 {
+        println!("{} questions about histories were too much to answer", sum("undecided"));
+    }
     let bad = done.values().filter(|v| !v["violations"].as_array().unwrap().is_empty()).count();
     println!("{bad} seeds broke a rule");
     for (r, seeds) in rules {
@@ -389,6 +421,21 @@ fn rules_of(v: &Value) -> impl Iterator<Item = String> + '_ {
         .into_iter()
         .flatten()
         .map(|x| format!("{} {}", x["rule"].as_str().unwrap(), x["object"].as_str().unwrap().split(' ').next().unwrap()))
+}
+
+/// Keeps the time the steps took, so that what follows still meets the faults
+/// it met.
+fn drop_steps(steps: &mut Vec<Step>, mut out: impl FnMut(&Step) -> bool) {
+    let mut gone = 0;
+    steps.retain_mut(|s| {
+        let drop = out(s);
+        if drop {
+            gone += s.wait;
+        } else {
+            s.wait += std::mem::take(&mut gone);
+        }
+        !drop
+    });
 }
 
 fn plan_or_seed(a: &Args) -> Vec<String> {
@@ -418,19 +465,28 @@ fn kept(a: &Args) {
         let plan: Plan = serde_json::from_slice(&std::fs::read(&f).unwrap()).expect("plan");
         let tmp = format!("/dev/shm/kubesalvo-kept-{}", std::process::id());
         let mut broke: BTreeMap<String, u64> = BTreeMap::new();
+        // A run that did not finish is not a pass.
+        let mut lost = 0;
+        let pass = a.passed_on();
         for i in 0..tries {
             let p = Plan { seed: plan.seed.wrapping_add(i), ..plan.clone() };
             std::fs::write(&tmp, serde_json::to_vec(&p).unwrap()).unwrap();
-            if let Ok(v) = child(&["--plan".into(), tmp.clone()], i as usize) {
+            let args = [vec!["--plan".into(), tmp.clone()], pass.clone()].concat();
+            if let Ok(v) = child(&args, i as usize) {
                 let mut r: Vec<String> = rules_of(&v).collect();
                 r.sort();
                 r.dedup();
                 r.into_iter().for_each(|r| *broke.entry(r).or_default() += 1);
+            } else {
+                lost += 1;
             }
         }
         let _ = std::fs::remove_file(tmp);
-        bad += !broke.is_empty() as i32;
-        let what: Vec<String> = broke.iter().map(|(r, n)| format!("{r}: {n} of {tries}")).collect();
+        bad += (!broke.is_empty() || lost > 0) as i32;
+        let mut what: Vec<String> = broke.iter().map(|(r, n)| format!("{r}: {n} of {tries}")).collect();
+        if lost > 0 {
+            what.push(format!("did not finish: {lost} of {tries}"));
+        }
         println!("{}: {}", f.file_name().unwrap().to_string_lossy(), if what.is_empty() { "passes".into() } else { what.join(", ") });
     }
     std::process::exit((bad > 0) as i32);
@@ -440,7 +496,9 @@ fn kept(a: &Args) {
 /// breaks the same rule. What is left decides the run's timing too, so each
 /// candidate is tried under a few simulator seeds.
 fn shrink(a: &Args) {
-    const TRIES: u64 = 12;
+    // A plan with hundreds of calls takes long to play and has many others to
+    // be tried after it; most of them fail under few seeds or none.
+    let tries = |p: &Plan| if p.size() > 300 { cores().max(4) as u64 } else { 12 };
     let mut plan = a.plan();
     let pass = a.passed_on();
     let file = format!("/dev/shm/kubesalvo-shrink-{}", std::process::id());
@@ -455,7 +513,7 @@ fn shrink(a: &Args) {
                 let (found, next, file, pass, runs) = (&found, &next, &file, &pass, &runs);
                 s.spawn(move || loop {
                     let i = next.fetch_add(1, Relaxed);
-                    if i >= TRIES || !found.lock().unwrap().is_empty() {
+                    if i >= tries(p) || !found.lock().unwrap().is_empty() {
                         return;
                     }
                     let mut p = p.clone();
@@ -501,7 +559,13 @@ fn shrink(a: &Args) {
     };
     loop {
         let before = plan.clone();
-        // Whole clients, then runs of steps, then single ones.
+        // Whole objects, whole clients, then runs of steps, then single ones.
+        let objects: BTreeSet<(usize, usize)> = plan.clients.iter().flatten().map(|s| (s.kind, s.name)).collect();
+        for o in objects {
+            let mut p = plan.clone();
+            p.clients.iter_mut().for_each(|c| drop_steps(c, |s| (s.kind, s.name) == o));
+            attempt(&mut plan, p);
+        }
         let mut i = 0;
         while i < plan.clients.len() {
             let mut p = plan.clone();
@@ -517,12 +581,8 @@ fn shrink(a: &Args) {
                 while i < plan.clients[c].len() {
                     let mut p = plan.clone();
                     let to = (i + n).min(p.clients[c].len());
-                    // Keep the time the steps took, so that what follows still
-                    // meets the faults it met.
-                    let gone: u64 = p.clients[c].drain(i..to).map(|s| s.wait).sum();
-                    if let Some(s) = p.clients[c].get_mut(i) {
-                        s.wait += gone;
-                    }
+                    let mut at = 0..;
+                    drop_steps(&mut p.clients[c], |_| (i..to).contains(&at.next().unwrap()));
                     if !attempt(&mut plan, p) {
                         i += n;
                     }
@@ -540,12 +600,15 @@ fn shrink(a: &Args) {
         }
         // Then the settings, towards the plain ones.
         for f in [
+            |p: &mut Plan| p.restart_all = false,
+            |p: &mut Plan| p.sync = (0, 0),
             |p: &mut Plan| p.controllers = false,
             |p: &mut Plan| p.preempt_per_mille = 0,
             |p: &mut Plan| p.drift_ppm = vec![0; 3],
             |p: &mut Plan| p.snapshot_bytes = 1 << 30,
             |p: &mut Plan| p.keep_entries = 2000,
             |p: &mut Plan| p.latency = (50, 300),
+            |p: &mut Plan| p.clients.iter_mut().flatten().for_each(|s| s.patience = 0),
         ] {
             let mut p = plan.clone();
             f(&mut p);

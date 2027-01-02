@@ -10,6 +10,9 @@
 //! overtake each other freely.
 //!
 //! Links are cut one direction at a time. Host `h` is `10.0.0.h`.
+//!
+//! A unix socket a host listens on is a port of that host, which
+//! [`unix_port`] names: others reach it as they would a small proxy beside it.
 
 use crate::sched::{Event, HostId, Ns, Sim, State, Tid, MS, SEC, US};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -26,6 +29,13 @@ pub type Addr = (u32, u16);
 
 pub fn ip_of(h: HostId) -> u32 {
     u32::from_be_bytes([10, 0, 0, h as u8])
+}
+
+/// The port that stands for the unix socket at `path`, out of the way of the
+/// ports programs choose and of those the system hands out.
+pub fn unix_port(path: &str) -> u16 {
+    let h = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    20_000 + (h % 10_000) as u16
 }
 
 fn host_at(s: &Sim, from: HostId, ip: u32) -> Option<HostId> {
@@ -78,12 +88,14 @@ pub struct Stream {
     pub pump: bool,
     pub backoff: u32,
     pub wr_shut: bool,
+    /// Made as a unix socket.
+    pub unix: bool,
     pub rcv_timeo: Option<Ns>,
 }
 
 pub enum Kind {
     Stream(Stream),
-    Listener { addr: Addr, backlog: VecDeque<Id>, cap: usize },
+    Listener { addr: Addr, backlog: VecDeque<Id>, cap: usize, unix: bool },
     EventFd(u64),
     Epoll(Epoll),
 }
@@ -158,6 +170,7 @@ pub fn stream(port: u16, host: HostId) -> Kind {
         pump: false,
         backoff: 0,
         wr_shut: false,
+        unix: false,
         rcv_timeo: None,
     })
 }

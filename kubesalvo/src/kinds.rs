@@ -29,6 +29,7 @@ pub const KINDS: &[Kind] = &[
 ];
 
 pub const MARK: &str = "sim/value";
+pub const LABEL: &str = "sim/label";
 
 pub fn index(kind: &str) -> usize {
     KINDS.iter().position(|k| k.kind.eq_ignore_ascii_case(kind)).unwrap_or_else(|| panic!("no kind {kind}"))
@@ -52,6 +53,18 @@ impl Kind {
 
     pub fn url(&self, n: usize) -> String {
         format!("{}/{}", self.collection(), name(n))
+    }
+
+    /// Where an apiserver keeps object `n` in etcd.
+    pub fn etcd_key(&self, n: usize) -> String {
+        let resource = match self.kind {
+            "Node" => "minions".into(),
+            "Service" => "services/specs".into(),
+            "RuntimeClass" => "runtimeclasses".into(),
+            k => format!("{}s", k.to_ascii_lowercase()),
+        };
+        let ns = self.ns.map(|ns| format!("{ns}/")).unwrap_or_default();
+        format!("/registry/{resource}/{ns}{}", name(n))
     }
 
     /// The fields that carry `v`, as a merge patch.
@@ -97,6 +110,10 @@ impl Kind {
 /// The value an object carries.
 pub fn value_of(o: &Value) -> Option<String> {
     Some(o["metadata"]["annotations"][MARK].as_str()?.to_string())
+}
+
+pub fn label_of(o: &Value) -> String {
+    o["metadata"]["labels"][LABEL].as_str().unwrap_or_default().to_string()
 }
 
 pub fn rv_of(o: &Value) -> u64 {

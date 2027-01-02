@@ -24,11 +24,23 @@ pub struct ClusterOpts {
     /// Snapshot (and purge the log) after this many bytes.
     pub snapshot_bytes: u64,
     pub keep_entries: u64,
+    /// Open the door that an apiserver uses in place of etcd.
+    pub etcd: bool,
+    pub arena_mib: u64,
 }
 
 impl Default for ClusterOpts {
     fn default() -> Self {
-        ClusterOpts { replicas: 3, controllers: true, unsafe_local_reads: false, fsync: true, snapshot_bytes: 1 << 30, keep_entries: 2000 }
+        ClusterOpts {
+            replicas: 3,
+            controllers: true,
+            unsafe_local_reads: false,
+            fsync: true,
+            snapshot_bytes: 1 << 30,
+            keep_entries: 2000,
+            etcd: false,
+            arena_mib: 64,
+        }
     }
 }
 
@@ -53,6 +65,11 @@ impl Cluster {
         format!("{}:{API}", detsim::ip(self.hosts[i]))
     }
 
+    /// Replica `i`'s etcd door, for a caller on another host.
+    pub fn etcd_url(&self, i: usize) -> String {
+        format!("{}:{}", detsim::ip(self.hosts[i]), detsim::unix_port(&socket(i as u64 + 1)))
+    }
+
     /// Start replica `i` (from 0) on whatever its disk holds.
     pub fn boot(&self, i: usize) {
         let peers: BTreeMap<u64, String> =
@@ -63,12 +80,16 @@ impl Cluster {
     }
 }
 
+fn socket(id: u64) -> String {
+    format!("etcd-{id}.sock")
+}
+
 fn gateway(id: u64, peers: BTreeMap<u64, String>, o: ClusterOpts) {
     let listen = peers[&id].clone();
     let store = Arc::new(Store::with_opts(StoreOpts {
         capacity: 1 << 12,
         arena_chunk_bytes: 1 << 22,
-        arena_chunks: 16,
+        arena_chunks: (o.arena_mib / 4) as usize,
         ring_capacity: 1 << 12,
         // Relative: `main` gives every run a directory of its own.
         data_dir: Some(PathBuf::from(format!("data-{id}"))),
@@ -103,6 +124,7 @@ fn gateway(id: u64, peers: BTreeMap<u64, String>, o: ClusterOpts) {
             LifecycleOpts::default,
         )
     });
+    let _etcd = o.etcd.then(|| karavel_gateway::spawn_etcd(socket(id).as_ref(), store.clone(), 1));
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], API));
     let server = spawn_server(addr, store, 2);
     server.join();
