@@ -591,6 +591,17 @@ unsafe fn addr_in(a: *const libc::sockaddr) -> Option<net::Addr> {
     Some((u32::from_be(a.sin_addr.s_addr), u16::from_be(a.sin_port)))
 }
 
+/// The path in a unix socket's address.
+unsafe fn unix_path(a: *const libc::sockaddr, len: libc::socklen_t) -> Option<String> {
+    if (*a).sa_family as c_int != libc::AF_UNIX {
+        return None;
+    }
+    let from = std::mem::size_of::<libc::sa_family_t>();
+    let path = std::slice::from_raw_parts((a as *const u8).add(from), (len as usize).saturating_sub(from));
+    let path = path.split(|b| *b == 0).next().unwrap_or_default();
+    Some(String::from_utf8_lossy(path).into_owned())
+}
+
 unsafe fn addr_out(addr: net::Addr, a: *mut libc::sockaddr, len: *mut libc::socklen_t) {
     if a.is_null() {
         return;
@@ -610,10 +621,12 @@ pub unsafe extern "C" fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int
     }
     let s = sim();
     let h = s.host_of(s.running);
-    if domain != libc::AF_INET || ty & 0xf != libc::SOCK_STREAM {
-        sched::fatal(s, &format!("socket({domain}, {ty:#x}) is not simulated: TCP over IPv4 only"));
+    let unix = domain == libc::AF_UNIX;
+    if !unix && domain != libc::AF_INET || ty & 0xf != libc::SOCK_STREAM {
+        sched::fatal(s, &format!("socket({domain}, {ty:#x}) is not simulated: TCP over IPv4 and unix streams only"));
     }
     let id = s.net.insert(h, net::stream(0, h), ty & libc::SOCK_NONBLOCK != 0);
+    s.net.st(id).unwrap().unix = unix;
     s.net.open(id)
 }
 
@@ -623,8 +636,9 @@ pub unsafe extern "C" fn bind(fd: c_int, a: *const libc::sockaddr, len: libc::so
         return wrapped(libc::SYS_bind, fd as usize, a as usize, len as usize, 0, 0, 0) as c_int;
     }
     let s = sim();
-    let Some((ip, mut port)) = addr_in(a) else { return fail(libc::EAFNOSUPPORT) as c_int };
     let h = s.host_of(s.running);
+    let unix = unix_path(a, len).map(|p| (net::ip_of(h), net::unix_port(&p)));
+    let Some((ip, mut port)) = unix.or_else(|| addr_in(a)) else { return fail(libc::EAFNOSUPPORT) as c_int };
     if port == 0 {
         port = s.net.port();
     }
@@ -647,8 +661,8 @@ pub unsafe extern "C" fn listen(fd: c_int, backlog: c_int) -> c_int {
     let Some((id, o)) = obj(s, fd) else { return fail(libc::EBADF) as c_int };
     let h = o.host;
     let Kind::Stream(st) = &o.kind else { return fail(libc::EINVAL) as c_int };
-    let addr = st.local;
-    o.kind = Kind::Listener { addr, backlog: VecDeque::new(), cap: backlog.clamp(1, 4096) as usize };
+    let (addr, unix) = (st.local, st.unix);
+    o.kind = Kind::Listener { addr, backlog: VecDeque::new(), cap: backlog.clamp(1, 4096) as usize, unix };
     s.net.listeners.insert((h, addr.1), id);
     0
 }
@@ -663,10 +677,19 @@ pub unsafe extern "C" fn accept4(fd: c_int, a: *mut libc::sockaddr, len: *mut li
         tick(s);
         let Some((id, o)) = obj(s, fd) else { return fail(libc::EBADF) as c_int };
         let nonblock = o.nonblock;
-        let Kind::Listener { backlog, .. } = &mut o.kind else { return fail(libc::EINVAL) as c_int };
+        let Kind::Listener { backlog, unix, .. } = &mut o.kind else { return fail(libc::EINVAL) as c_int };
+        let unix = *unix;
         if let Some(c) = backlog.pop_front() {
             let Some(st) = s.net.st(c) else { continue };
-            addr_out(st.remote, a, len);
+            if unix {
+                // A caller without a name of its own, as most are.
+                if !a.is_null() {
+                    (*a).sa_family = libc::AF_UNIX as u16;
+                    *len = std::mem::size_of::<libc::sa_family_t>() as u32;
+                }
+            } else {
+                addr_out(st.remote, a, len);
+            }
             s.net.objs.get_mut(&c).unwrap().nonblock = flags & libc::SOCK_NONBLOCK != 0;
             return s.net.open(c);
         }
