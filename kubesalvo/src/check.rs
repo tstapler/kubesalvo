@@ -13,10 +13,11 @@
 //!
 //! A call that got no answer, or a 5xx, may have been carried out at any time
 //! after it began, and nothing is concluded from it. So each report is a real
-//! violation; not every violation is reported (a full linearizability search
-//! would find more).
+//! violation; not every violation is reported. What these rules pass goes on to
+//! `order`, which searches for an order of the calls that explains them all.
 
 use crate::kinds::KINDS;
+use crate::order::{self, Val};
 use detsim::Ns;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -26,6 +27,10 @@ pub enum Did {
     Write,
     Delete,
     Read,
+    /// A write that leaves the value as it was seen.
+    Renew,
+    /// A patch of the label alone.
+    Label,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -48,10 +53,15 @@ pub struct Op {
     pub end: Ns,
     pub status: u16,
     pub outcome: Outcome,
-    /// Write: the value written. Read: the value seen, `None` if there was no
-    /// such object.
+    /// Write, or label: what was written. Read: the value seen, `None` if
+    /// there was no such object.
     pub value: Option<String>,
     pub rv: u64,
+    /// What the object carried at the version the call was made for, if it was
+    /// made for one.
+    pub from: Option<Val>,
+    /// What the object in the answer carries.
+    pub seen: Option<Val>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -71,17 +81,29 @@ fn object(o: &Op) -> String {
     format!("{} {}", KINDS[o.kind].kind, crate::kinds::name(o.name))
 }
 
-pub fn check(history: &[Op]) -> Vec<Violation> {
+/// What is wrong with `history`, and how many questions about it were too much
+/// to answer.
+pub fn check(history: &[Op]) -> (Vec<Violation>, usize) {
     let mut by: BTreeMap<(usize, usize), Vec<&Op>> = BTreeMap::new();
     for o in history {
         by.entry((o.kind, o.name)).or_default().push(o);
     }
-    let mut out = Vec::new();
+    let (mut out, mut undecided) = (Vec::new(), 0);
     for ops in by.values() {
+        let before = out.len();
         one(ops, &mut out);
+        // Where a rule that says more has spoken, that there is no order is
+        // no news. Of versions the search knows nothing.
+        if out[before..].iter().all(|v| v.rule == BACKWARDS) {
+            let (bad, n) = order::check(&object(ops[0]), ops);
+            out.extend(bad);
+            undecided += n;
+        }
     }
-    out
+    (out, undecided)
 }
+
+const BACKWARDS: &str = "version went backwards";
 
 fn one(ops: &[&Op], out: &mut Vec<Violation>) {
     let writes: BTreeMap<&str, &Op> = ops.iter().filter(|o| o.did == Did::Write).map(|o| (o.value.as_deref().unwrap(), *o)).collect();
@@ -142,7 +164,7 @@ fn one(ops: &[&Op], out: &mut Vec<Violation>) {
         }
         if let Some(h) = high.filter(|h| h.rv > r.rv) {
             let t = format!("version {} read at {}, then {} at {}", h.rv, sec(h.end), r.rv, sec(r.start));
-            report("version went backwards", t, vec![h, r]);
+            report(BACKWARDS, t, vec![h, r]);
         }
     }
 }
@@ -153,10 +175,28 @@ mod tests {
 
     fn op(did: Did, t: (u64, u64), outcome: Outcome, value: Option<&str>, rv: u64) -> Op {
         let value = value.map(str::to_string);
-        Op { client: "c".into(), replica: 0, kind: 0, name: 0, did, verb: "", start: t.0, end: t.1, status: 0, outcome, value, rv }
+        let (start, end) = t;
+        Op {
+            client: "c".into(),
+            replica: 0,
+            kind: 0,
+            name: 0,
+            did,
+            verb: "",
+            start,
+            end,
+            status: 0,
+            outcome,
+            value,
+            rv,
+            from: None,
+            seen: None,
+        }
     }
     fn rules(h: &[Op]) -> Vec<String> {
-        check(h).into_iter().map(|v| v.rule).collect()
+        let mut out = Vec::new();
+        one(&h.iter().collect::<Vec<_>>(), &mut out);
+        out.into_iter().map(|v| v.rule).collect()
     }
     use Did::*;
     use Outcome::*;

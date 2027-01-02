@@ -20,9 +20,10 @@ Rust.
   and its Raft run as they are. What is simulated sits under them, at the C
   library: the clock, the order threads run in, the network, the disk and the
   source of randomness.
-- **It is quick.** Four cores get through more than 1,000 runs a minute, each
-  about 40 seconds of cluster time, in about 55 MB a cluster.
-- **It has found two bugs.** At the commit below, about 1 run in 20 loses or
+- **It is quick.** Four cores get through about 900 runs a minute, each about
+  45 seconds of cluster time. Three in four are small, with some 150 calls;
+  the fourth has about 2,000, and can take up to 1 GB.
+- **It has found two bugs.** At the commit below, about 1 small run in 20 loses or
   undoes a confirmed write to a Lease. See [what it has found](#what-it-has-found).
 
 The idea is [FoundationDB's](https://apple.github.io/foundationdb/testing.html).
@@ -69,24 +70,24 @@ play what is left:
 Two writes and two cut links remain:
 
          0.021s    replica 3: leading
-         4.597s     c0 create Lease obj-2 via replica 2 -> ok 201 c0-1 @17592186044417
-        16.271s     c0 put    Lease obj-2 via replica 3 -> ok 200 c0-2 @17592186044418
+         4.597s     c0 create  Lease obj-2 via replica 2 -> ok 201 c0-1 @17592186044417
+        21.983s     c0 put     Lease obj-2 via replica 1 -> ok 200 c0-2 @17592186044418
         27.055s -- begins Link(2, 0)
         28.986s -- begins Link(1, 2)
-        30.081s    replica 3: no longer leading (no leader with a quorum)
-        30.443s    replica 1: leading
+        30.080s    replica 3: no longer leading (no leader with a quorum)
+        30.783s    replica 2: leading
         31.644s -- ends Link(1, 2)
         32.076s -- all clients done, no fault left
         32.076s -- ends Link(2, 0)
-        32.077s  final get    Lease obj-2 via replica 1 -> ok 200 c0-1 @35184372088833
-        32.080s  final get    Lease obj-2 via replica 2 -> ok 200 c0-1 @35184372088833
-        32.082s  final get    Lease obj-2 via replica 3 -> ok 200 c0-1 @35184372088833
-    seed 25: 32.2s simulated ... digest a4bf402a8617a11d
+        32.078s  final get     Lease obj-2 via replica 1 -> ok 200 c0-1 @35184372088833
+        32.080s  final get     Lease obj-2 via replica 2 -> ok 200 c0-1 @35184372088833
+        32.081s  final get     Lease obj-2 via replica 3 -> ok 200 c0-1 @35184372088833
+    seed 25: 32.2s simulated ... digest 5a16d09fd5a66191
     VIOLATION confirmed write undone: Lease obj-2: read at 32.076s:
-        c0-1, though c0-2 replaced it, confirmed at 16.271s
+        c0-1, though c0-2 replaced it, confirmed at 21.983s
 
 Client 0 changed the Lease to `c0-2` and was told it was done. Then replica 3
-lost the other two, replica 1 took over, and all three replicas now say `c0-1`.
+lost the other two, replica 2 took over, and all three replicas now say `c0-1`.
 Faults count replicas from zero, so `Link(2, 0)` is the link between replicas 3
 and 1.
 
@@ -95,6 +96,7 @@ and 1.
     kubesalvo sweep --from 1 --count 1000           many seeds, a process each
     kubesalvo sweep --from 1 --count 200 --repeat   each twice, compared
     kubesalvo sweep --from 1 --count 1000 --without lease
+    kubesalvo sweep --from 1 --count 200 --crowd contending
     kubesalvo sweep --from 1 --count 300 --without lease --planted local-reads
     kubesalvo kept kept                             replay every kept plan
     kubesalvo pair --mode async --fault pause --count 200     a model of a Postgres pair
@@ -103,6 +105,21 @@ and 1.
 `kubesalvo` with no arguments lists the options. `--planted` puts a bug in on
 purpose, to see that the checker notices. A sweep prints which seeds broke a
 rule and exits with 0 all the same; `run` and `kept` exit with 1.
+
+## Two crowds
+
+Three seeds in four draw two to five clients that send calls of every sort to
+any kind of object. Every fourth seed (or all, with `--crowd contending`) draws
+up to eleven clients after the same one to four objects, mostly Leases, as
+controllers go after a lock: they act on what they saw last, old as that may be,
+renew, take over, label, delete, and hang up early. Some of their deletes go
+through the door that an apiserver uses in place of etcd, and name a version.
+When that is over and everything was read, one replica after another loses power
+and everything is read again, since what the cluster says has to outlive one
+more leader.
+
+A crowd finds more in a run, takes more memory (`--jobs` says how many run at a
+time), and its plan takes longer to shrink. Give `shrink` the same `--crowd` as the sweep.
 
 ## Keeping a failure as a regression test
 
@@ -114,8 +131,10 @@ At the commit above all three plans in `kept/` do, every time.
 
 ## What it has found
 
-At the commit above, about 1 run in 20 breaks a rule, and always for a Lease.
-No other kind of object was affected in 10,000 runs. Both causes are dealt with
+At the commit above, about 1 run in 20 of the small crowd breaks one of the first
+six rules, and always for a Lease.
+In 10,000 runs of the small crowd, rules 1 to 6 reported no other kind of object.
+Both causes are dealt with
 in [Karavel pull request 2](https://github.com/solarkennedy/karavel/pull/2),
 which was not merged as of January 1, 2027:
 
@@ -138,7 +157,9 @@ reports that as "version went backwards" or "confirmed write undone".
 | `simrocks/` | A stand-in for the `rocksdb` crate: one log, and a power cut loses what was not synced. |
 | `kubesalvo/src/plan.rs`, `kinds.rs` | What a run does. Lease is one of eleven kinds, drawn like the others. |
 | `kubesalvo/src/exec.rs`, `cluster.rs` | Playing it against three real replicas over real HTTP. |
-| `kubesalvo/src/check.rs` | The rules, with their own tests. |
+| `kubesalvo/src/check.rs`, `order.rs` | The rules, and the search for an order, with their own tests. |
+| `kubesalvo/src/etcd.rs` | The apiserver's delete at a version. |
+| `kubesalvo/src/recordings.rs` | The look at what leaders record of their Leases. |
 | `kubesalvo/src/node.rs`, `pg.rs`, `fakeapi.rs`, `lab.rs` | Models: a node that runs pods, a Postgres pair with a write lease, an API with nothing wrong. |
 | `kept/` | Shrunk failures. |
 
@@ -152,8 +173,23 @@ reports that as "version went backwards" or "confirmed write undone".
 5. When everything has healed, all replicas agree, and the cluster answers.
 6. No replica panics or stops by itself.
 
-They are sound but not complete. What they report is wrong; what they pass is
-not proven right. This is not a full search for a linear order.
+What these pass goes on to a search, one object at a time, for an order of all
+its calls that explains every answer: refusals, "not found" and renewals too. So
+it also reports:
+
+7. No order explains what was confirmed.
+8. A delete at a version took a later one.
+9. Something was there for some calls and not for others.
+10. A Lease was renewed for a holder that had been replaced.
+11. A write was told "not found" of an object that was there.
+
+What they report is wrong; what they pass is not proven right. A conflict is
+always believed, and a call nobody answered proves nothing. Now and then a
+history is too much to search, and the summary says so.
+
+With `--recordings`, and a Karavel that has the Lease recorder, there is one
+more: a Lease change that went to the log is in the map of the leader that logged
+it. Answers alone seldom give that away.
 
 ## What it does not cover
 
@@ -161,7 +197,9 @@ not proven right. This is not a full search for a linear order.
   system calls, so a missing lock that never blocks would not show.
 - RocksDB itself, which is a model here. Nor I/O errors, full disks or bit rot.
 - Drops inside a connection show as delay, as TCP would make them.
-- Watches, TLS, adding and removing members, and Karavel's etcd door.
+- Watches, TLS, adding and removing members, and all of Karavel's etcd door but
+  the delete at a version. That door is a unix socket, which the clients here
+  reach over the network, as if through an apiserver beside each replica.
 - Anything written in Go. The kubelet, scheduler, controller manager and etcd
   of stock Kubernetes can only be modelled here.
 
